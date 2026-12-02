@@ -118,6 +118,29 @@ if [[ $push_to_main -ne 1 ]]; then
   exit 0
 fi
 
+# ---------------------------------------------------------------------------
+# make push is the only push.
+#
+# This hook validates content; it cannot see *how* the push was invoked. A bare
+# `git push` to main runs the whole gate and then publishes from a path that
+# skipped setup-hooks, the version proof, and .push-validated — the contract in
+# words ("use make push") that kept recurring as a wrong turn. So the sanctioned
+# target marks its child git process, and a push without the marker is refused
+# here, before the 2-5 minute gate, with the command to run instead.
+#
+# Escape hatch, for a script that genuinely must push without the Makefile gate
+# (the ecosystem snapshot in scripts/post-deployment-checks.sh is one):
+#   BOT_ARMY_ALLOW_BARE_PUSH=1 git push ...
+# Say why at the call site. That flag is a documented exception, not a mood.
+if [ "${BOT_ARMY_PUSH:-}" != "1" ] && [ "${BOT_ARMY_ALLOW_BARE_PUSH:-}" != "1" ]; then
+  echo "❌ Bare 'git push' to main is not the contract — use: make push" >&2
+  echo "   make push runs the gate, refreshes the version proof, writes .push-validated," >&2
+  echo "   and calls this hook with the marker set." >&2
+  echo "   A script that cannot use the Makefile sets BOT_ARMY_ALLOW_BARE_PUSH=1 explicitly." >&2
+  exit 1
+fi
+
+
 # git reports a brand-new branch with 40 zeros, not an empty string — the old
 # `-z` test never once matched, so "first push" was dead code.
 if [ -z "$remote_oid" ] || [ -z "${remote_oid//0/}" ]; then
@@ -173,6 +196,76 @@ if [ -f "$REPO_ROOT/Makefile" ] && grep -q '^check:' "$REPO_ROOT/Makefile"; then
   (cd "$REPO_ROOT" && make check) || { echo "❌ make check failed — push aborted"; exit 1; }
   echo "✅ Checks passed"
   exit 0
+fi
+
+
+# The card contract spans two trees: the surface that names a card and the app that draws it.
+# Neither repo's own suite can see the other, and both degrade politely — an unknown family draws
+# a fallback, an unknown key is dropped by `ignoreUnknownKeys` — so drift is a screen that is
+# simply empty, discovered by walking to it. This is source-only and takes about a fifth of a
+# second, so it runs on every push to main rather than on a schedule.
+#
+# Three verdicts, three behaviours: 0 holds, 1 drift (abort — the diff cannot be pushed), 2 the
+# checker could not see a tree (say so and let the push through: a missing checkout on someone
+# else's machine is not evidence of drift, and a silent skip is not evidence of agreement).
+if [ -f "$REPO_ROOT/scripts/card_contract.py" ]; then
+  echo "🔍 Pre-push: card contract (surface ⇄ handheld)"
+  contract_rc=0
+  python3 "$REPO_ROOT/scripts/card_contract.py" --quiet || contract_rc=$?
+  if [ "$contract_rc" -eq 0 ]; then
+    echo "✅ Card contract holds"
+  elif [ "$contract_rc" -eq 2 ]; then
+    echo "ℹ️  Card contract not checked — a tree is not where the checker looks."
+    echo "   See what it could not find: make cards-contract"
+  else
+    echo "❌ Surface/app card contract drift — push aborted."
+    echo "   Each disagreement is listed above; make cards-contract prints the whole table."
+    exit 1
+  fi
+fi
+
+# EEF-CVE-2026-115693 (CRITICAL, no 1.x fix): hackney 1.x ignores a pinned CA, and every bot in the
+# fleet carries it transitively — nobody can remove it without moving httpoison and sentry a major
+# version. So the thing that is actually protectable is the source: no bot passes cacertfile/cacerts
+# into hackney. The checker lives in elixir_bots and a bot checkout does not carry it, so the
+# canonical copy on this machine is used when there is one; when there is not, say so and let the
+# push through — an absent checker is not evidence of a clean tree, and it is not a reason to block.
+if [ -f "$REPO_ROOT/scripts/lint_ca_pins.py" ]; then
+  ca_lint="$REPO_ROOT/scripts/lint_ca_pins.py"
+elif [ -f "${ELIXIR_BOTS_DIR:-$HOME/code/elixir_bots}/scripts/lint_ca_pins.py" ]; then
+  ca_lint="${ELIXIR_BOTS_DIR:-$HOME/code/elixir_bots}/scripts/lint_ca_pins.py"
+else
+  ca_lint=""
+fi
+# In the checker's own home the subject is the whole fleet (one pass over every bot takes about half
+# a second, and it catches a repo whose own hook is an old copy). Anywhere else the subject is the
+# repo being pushed.
+if [ -n "$ca_lint" ]; then
+  if [ -f "$REPO_ROOT/make/ops.mk" ] && [ "$ca_lint" = "$REPO_ROOT/scripts/lint_ca_pins.py" ]; then
+    ca_args=""
+    ca_subject="the fleet"
+  else
+    ca_args="--repo $REPO_ROOT"
+    ca_subject="this repo"
+  fi
+  if [ -n "$ca_args" ] && ! find "$REPO_ROOT/lib" -maxdepth 6 -name '*.ex' 2>/dev/null | head -1 | grep -q .; then
+    echo "ℹ️  CA-pin lint: no Elixir sources here — nothing to pin."
+  else
+    echo "🔍 Pre-push: no CA pinned into hackney ($ca_subject)"
+    ca_rc=0
+    # shellcheck disable=SC2086
+    python3 "$ca_lint" $ca_args --quiet || ca_rc=$?
+    if [ "$ca_rc" -eq 0 ]; then
+      echo "✅ No CA pin into hackney"
+    elif [ "$ca_rc" -eq 2 ]; then
+      echo "ℹ️  CA-pin lint could not see this tree — not checked."
+    else
+      echo "❌ A CA is pinned into hackney — push aborted."
+      echo "   hackney 1.x ignores the pin (EEF-CVE-2026-115693, CRITICAL); use Req/Finch/Mint,"
+      echo "   or record why in the diff with '# ca-pin-ok: <reason>'."
+      exit 1
+    fi
+  fi
 fi
 
 echo "ℹ️  No mix project and no \`check\` target here — nothing to validate."
