@@ -1,272 +1,46 @@
-#!/bin/bash
-# Bot Army pre-push hook — canonical copy lives at scripts/bot-helpers/pre-push.
+#!/bin/sh
+# Bot Army pre-push shim — the gate lives in ONE file, not one copy per repo.
 #
-# Install it in a repo with `make sync-hook` (which copies this file over
-# git-hooks/pre-push and refuses to report success unless the file changed).
+# Every fleet repo commits this tiny file as git-hooks/pre-push (with
+# `git config core.hooksPath git-hooks`) and this shim execs the real gate at
+# scripts/bot-helpers/pre-push in the elixir_bots monorepo.
 #
-# What it does, in order:
-#   1. feature branch, or first push to main  → nothing to validate yet
-#   2. `--is-tooling-only <base> <head>`     → query mode, see below
-#   3. only git-hooks/ changed               → nothing to validate
-#   4. only build plumbing changed           → nothing to validate
-#   5. a mix project (mix.exs with `def project`) → hex + deps + compile + test
-#   6. no mix project but a `check:` target   → make check   (schema repos)
-#   7. neither                                → say so, let the push through
+# Why: the gate used to be copied into 125 repos, so a fix reached nobody until
+# a sweeper rewrote 125 files, and a repo whose copy had drifted (or that was
+# never classified) silently pushed without it. A copy that must change in
+# lockstep with 124 others is a divergence cost, not an asset.
 #
-# Build plumbing is the set of paths in is_tooling_path() below. The skip is
-# decided from the diff git is actually pushing — not from a file the pusher
-# wrote — so `make push-tooling` cannot be used to smuggle a code change past
-# the gate: the hook re-derives the answer and runs the full gate regardless.
+# It resolves the canonical hook in this order:
+#   1. $BOT_ARMY_HOOK                     (one push / one CI job)
+#   2. git config botArmy.canonicalHook   (set once per machine:
+#                                         make install-push-gate)
+#   3. $HOME/code/elixir_bots/scripts/bot-helpers/pre-push
 #
-# `make push-tooling` calls this hook in query mode rather than re-listing the
-# paths itself. One allowlist, in one file; a second copy would drift.
-#
-# It finds `mix` on the machine it runs on. It used to end its search with one
-# developer's absolute shim path (/Users/abby/...), so on any other machine —
-# staging, CI, a teammate's laptop — the last resort was a path that cannot
-# exist, and the push aborted with a "No such file or directory" from the very
-# gate meant to protect it. Resolution order mirrors scripts/bot-helpers/portable.mk.
+# If none resolves it REFUSES the push. A gate that cannot find itself must
+# stop the push, not pass it — "silently skipped" is the failure this replaces.
 
-set -e
+set -eu
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-
-# ---------------------------------------------------------------------------
-# Build plumbing: paths whose change cannot alter what the software does.
-# Deliberately narrow. Docs and .pi/ are safe too, but "safe" is not the bar —
-# the bar is "cannot change the artifact", and an allowlist that gets argued
-# wider over time stops being a gate.
-is_tooling_path() {
-  case "$1" in
-    Makefile|Jenkinsfile) return 0 ;;
-    *.mk|make/*|git-hooks/*|.github/workflows/*|scripts/bot-helpers/*) return 0 ;;
-    *) return 1 ;;
-  esac
+canonical=""
+try() {
+  [ -n "$1" ] && [ -f "$1" ] && [ -x "$1" ] && [ "$1" != "$0" ] || return 1
+  canonical="$1"
 }
 
-# Prints every changed path that is NOT build plumbing; no output means the
-# change is tooling-only. Empty *input* is not proof of anything, so this
-# returns non-zero for it and every caller must treat that as "gate runs".
-non_tooling_paths() {
-  local base="$1" head="$2" changed f
-  changed="$(git diff --name-only "$base" "$head" 2>/dev/null || true)"
-  [ -n "$changed" ] || return 1
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    is_tooling_path "$f" || printf '%s\n' "$f"
-  done <<< "$changed"
-}
+if [ -n "${BOT_ARMY_HOOK:-}" ]; then try "$BOT_ARMY_HOOK" || true; fi
+if [ -z "$canonical" ]; then
+  try "$(git config --get botArmy.canonicalHook 2>/dev/null || true)" || true
+fi
+if [ -z "$canonical" ]; then
+  try "${HOME:-/nonexistent}/code/elixir_bots/scripts/bot-helpers/pre-push" || true
+fi
 
-# Query mode, called by `make push-tooling`:
-#   git-hooks/pre-push --is-tooling-only <base> <head>
-# Exits 0 only if every path changed between <base> and <head> is build
-# plumbing, and prints those paths. Keeping the allowlist in this file is the
-# point: a copy in the Makefile would drift from it.
-if [ "${1:-}" = "--is-tooling-only" ]; then
-  base="${2:-}"
-  head="${3:-}"
-  if [ -z "$base" ] || [ -z "$head" ]; then
-    echo "usage: pre-push --is-tooling-only <base> <head>" >&2
-    exit 2
-  fi
-  if offenders="$(non_tooling_paths "$base" "$head")" && [ -z "$offenders" ]; then
-    # The sentinel is the handshake, and it is why this cannot fail open. An
-    # older hook has no query mode at all: invoked with these arguments it runs
-    # its normal flow, finds no stdin, and exits 0 for "feature branch". A
-    # bare exit-code check would read that as approval. `make push-tooling`
-    # therefore requires this exact line and refuses without it.
-    echo "BOT_ARMY_TOOLING_ONLY_V1"
-    git diff --name-only "$base" "$head"
-    exit 0
-  fi
+if [ -z "$canonical" ]; then
+  echo "❌ pre-push: the fleet's canonical hook was not found — refusing to push." >&2
+  echo "   Looked at \$BOT_ARMY_HOOK, git config botArmy.canonicalHook, and ~/code/elixir_bots." >&2
+  echo "   Fix once per machine:  cd ~/code/elixir_bots && make install-push-gate" >&2
+  echo "   or for one push:       BOT_ARMY_HOOK=/path/to/scripts/bot-helpers/pre-push git push" >&2
   exit 1
 fi
 
-find_mix() {
-  if [ -n "${MIX_BIN:-}" ] && [ -x "${MIX_BIN}" ]; then printf '%s' "${MIX_BIN}"; return 0; fi
-  if command -v mix >/dev/null 2>&1; then command -v mix; return 0; fi
-  if command -v mise >/dev/null 2>&1; then
-    local m
-    m="$(mise which mix 2>/dev/null || true)"
-    if [ -n "$m" ] && [ -x "$m" ]; then printf '%s' "$m"; return 0; fi
-  fi
-  local cand
-  for cand in "${MIX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims/mix" \
-              "$HOME/.asdf/shims/mix" \
-              /opt/homebrew/bin/mix /usr/local/bin/mix \
-              "$HOME/.local/bin/mix" "$HOME/.mix/escripts/mix"; do
-    if [ -x "$cand" ]; then printf '%s' "$cand"; return 0; fi
-  done
-  return 1
-}
-
-push_to_main=0
-local_oid=""
-remote_oid=""
-while read -r l_ref l_oid r_ref r_oid; do
-  if [[ $r_ref == "refs/heads/main" ]]; then
-    push_to_main=1
-    local_oid="$l_oid"
-    # Capture on the matching line: the loop's final EOF read resets its own
-    # vars to empty, so a bare "$r_oid" would always be blank here.
-    remote_oid="$r_oid"
-  fi
-done
-
-if [[ $push_to_main -ne 1 ]]; then
-  echo "ℹ️  Feature branch — nothing to validate."
-  exit 0
-fi
-
-# ---------------------------------------------------------------------------
-# make push is the only push.
-#
-# This hook validates content; it cannot see *how* the push was invoked. A bare
-# `git push` to main runs the whole gate and then publishes from a path that
-# skipped setup-hooks, the version proof, and .push-validated — the contract in
-# words ("use make push") that kept recurring as a wrong turn. So the sanctioned
-# target marks its child git process, and a push without the marker is refused
-# here, before the 2-5 minute gate, with the command to run instead.
-#
-# Escape hatch, for a script that genuinely must push without the Makefile gate
-# (the ecosystem snapshot in scripts/post-deployment-checks.sh is one):
-#   BOT_ARMY_ALLOW_BARE_PUSH=1 git push ...
-# Say why at the call site. That flag is a documented exception, not a mood.
-if [ "${BOT_ARMY_PUSH:-}" != "1" ] && [ "${BOT_ARMY_ALLOW_BARE_PUSH:-}" != "1" ]; then
-  echo "❌ Bare 'git push' to main is not the contract — use: make push" >&2
-  echo "   make push runs the gate, refreshes the version proof, writes .push-validated," >&2
-  echo "   and calls this hook with the marker set." >&2
-  echo "   A script that cannot use the Makefile sets BOT_ARMY_ALLOW_BARE_PUSH=1 explicitly." >&2
-  exit 1
-fi
-
-
-# git reports a brand-new branch with 40 zeros, not an empty string — the old
-# `-z` test never once matched, so "first push" was dead code.
-if [ -z "$remote_oid" ] || [ -z "${remote_oid//0/}" ]; then
-  echo "ℹ️  First push to main — nothing to validate yet."
-  exit 0
-fi
-
-# Validate what is actually being pushed. If `git diff` fails, or prints
-# nothing, we cannot tell what changed — and an empty answer is not evidence
-# that only the hook moved, so the gate runs. Skipping here must require a
-# non-empty list whose every entry is under git-hooks/.
-changed="$(git diff --name-only "$remote_oid" "$local_oid" 2>/dev/null || true)"
-if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qv '^git-hooks/'; then
-  echo "ℹ️  Only git-hooks/ changed — no code to validate."
-  exit 0
-fi
-
-# Build plumbing only. Decided from the diff git is actually pushing, never
-# from a proof file — which is what stops `make push-tooling` from being a way
-# around the gate. If the pusher claims "tooling" and the diff says otherwise,
-# the diff wins and the full gate runs below.
-if offenders="$(non_tooling_paths "$remote_oid" "$local_oid")" && [ -z "$offenders" ]; then
-  echo "ℹ️  Build plumbing only — none of this can change the code:"
-  printf '%s\n' "$changed" | while IFS= read -r f; do
-    [ -n "$f" ] && echo "     $f"
-  done
-  echo "     Changes under lib/, test/, config/, priv/ or mix.exs still run the full gate."
-  exit 0
-fi
-
-if [ -f "$REPO_ROOT/mix.exs" ] && grep -q "def project" "$REPO_ROOT/mix.exs" 2>/dev/null; then
-  if ! MIX_BIN="$(find_mix)"; then
-    echo "❌ Cannot find \`mix\` on this machine — refusing to pretend the gate ran."
-    echo "   Set MIX_BIN, put mix on PATH, or install it with mise."
-    exit 1
-  fi
-  export HEX_HOME="$REPO_ROOT/.cache/hex"
-  export MIX_HOME="$REPO_ROOT/.cache/mix"
-  mkdir -p "$HEX_HOME" "$MIX_HOME"
-  echo "🔍 Pre-push: mix local.hex + deps.get + compile + test (2-5 minutes)"
-  echo "⚠️  This is a safety gate — do not reach for --no-verify."
-  "$MIX_BIN" local.hex --force || { echo "❌ mix local.hex failed — push aborted"; exit 1; }
-  "$MIX_BIN" deps.get --force   || { echo "❌ mix deps.get failed — push aborted"; exit 1; }
-  "$MIX_BIN" compile --force    || { echo "❌ Compilation failed — push aborted"; exit 1; }
-  "$MIX_BIN" test               || { echo "❌ Tests failed — push aborted"; exit 1; }
-  echo "✅ Mix checks passed"
-  echo "ℹ️  Publish releases explicitly with: make push-and-publish"
-  exit 0
-fi
-
-if [ -f "$REPO_ROOT/Makefile" ] && grep -q '^check:' "$REPO_ROOT/Makefile"; then
-  echo "🔍 Pre-push: make check"
-  (cd "$REPO_ROOT" && make check) || { echo "❌ make check failed — push aborted"; exit 1; }
-  echo "✅ Checks passed"
-  exit 0
-fi
-
-
-# The card contract spans two trees: the surface that names a card and the app that draws it.
-# Neither repo's own suite can see the other, and both degrade politely — an unknown family draws
-# a fallback, an unknown key is dropped by `ignoreUnknownKeys` — so drift is a screen that is
-# simply empty, discovered by walking to it. This is source-only and takes about a fifth of a
-# second, so it runs on every push to main rather than on a schedule.
-#
-# Three verdicts, three behaviours: 0 holds, 1 drift (abort — the diff cannot be pushed), 2 the
-# checker could not see a tree (say so and let the push through: a missing checkout on someone
-# else's machine is not evidence of drift, and a silent skip is not evidence of agreement).
-if [ -f "$REPO_ROOT/scripts/card_contract.py" ]; then
-  echo "🔍 Pre-push: card contract (surface ⇄ handheld)"
-  contract_rc=0
-  python3 "$REPO_ROOT/scripts/card_contract.py" --quiet || contract_rc=$?
-  if [ "$contract_rc" -eq 0 ]; then
-    echo "✅ Card contract holds"
-  elif [ "$contract_rc" -eq 2 ]; then
-    echo "ℹ️  Card contract not checked — a tree is not where the checker looks."
-    echo "   See what it could not find: make cards-contract"
-  else
-    echo "❌ Surface/app card contract drift — push aborted."
-    echo "   Each disagreement is listed above; make cards-contract prints the whole table."
-    exit 1
-  fi
-fi
-
-# EEF-CVE-2026-115693 (CRITICAL, no 1.x fix): hackney 1.x ignores a pinned CA, and every bot in the
-# fleet carries it transitively — nobody can remove it without moving httpoison and sentry a major
-# version. So the thing that is actually protectable is the source: no bot passes cacertfile/cacerts
-# into hackney. The checker lives in elixir_bots and a bot checkout does not carry it, so the
-# canonical copy on this machine is used when there is one; when there is not, say so and let the
-# push through — an absent checker is not evidence of a clean tree, and it is not a reason to block.
-if [ -f "$REPO_ROOT/scripts/lint_ca_pins.py" ]; then
-  ca_lint="$REPO_ROOT/scripts/lint_ca_pins.py"
-elif [ -f "${ELIXIR_BOTS_DIR:-$HOME/code/elixir_bots}/scripts/lint_ca_pins.py" ]; then
-  ca_lint="${ELIXIR_BOTS_DIR:-$HOME/code/elixir_bots}/scripts/lint_ca_pins.py"
-else
-  ca_lint=""
-fi
-# In the checker's own home the subject is the whole fleet (one pass over every bot takes about half
-# a second, and it catches a repo whose own hook is an old copy). Anywhere else the subject is the
-# repo being pushed.
-if [ -n "$ca_lint" ]; then
-  if [ -f "$REPO_ROOT/make/ops.mk" ] && [ "$ca_lint" = "$REPO_ROOT/scripts/lint_ca_pins.py" ]; then
-    ca_args=""
-    ca_subject="the fleet"
-  else
-    ca_args="--repo $REPO_ROOT"
-    ca_subject="this repo"
-  fi
-  if [ -n "$ca_args" ] && ! find "$REPO_ROOT/lib" -maxdepth 6 -name '*.ex' 2>/dev/null | head -1 | grep -q .; then
-    echo "ℹ️  CA-pin lint: no Elixir sources here — nothing to pin."
-  else
-    echo "🔍 Pre-push: no CA pinned into hackney ($ca_subject)"
-    ca_rc=0
-    # shellcheck disable=SC2086
-    python3 "$ca_lint" $ca_args --quiet || ca_rc=$?
-    if [ "$ca_rc" -eq 0 ]; then
-      echo "✅ No CA pin into hackney"
-    elif [ "$ca_rc" -eq 2 ]; then
-      echo "ℹ️  CA-pin lint could not see this tree — not checked."
-    else
-      echo "❌ A CA is pinned into hackney — push aborted."
-      echo "   hackney 1.x ignores the pin (EEF-CVE-2026-115693, CRITICAL); use Req/Finch/Mint,"
-      echo "   or record why in the diff with '# ca-pin-ok: <reason>'."
-      exit 1
-    fi
-  fi
-fi
-
-echo "ℹ️  No mix project and no \`check\` target here — nothing to validate."
-exit 0
+exec "$canonical" "$@"
