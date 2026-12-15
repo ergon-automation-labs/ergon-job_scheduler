@@ -63,8 +63,9 @@ defmodule BotArmyJobScheduler.ParaExportTarget do
       end
 
     "PARA_SYNC_ROOT #{root} is not writable by #{user}: the vault belongs to a person, and " <>
-      "the export only means something on the machine that owns it. Set PARA_SYNC_ROOT to a " <>
-      "writable vault on this host (or JOB_SCHEDULER_ENABLE_GTD_PARA_EXPORT=false) to stop " <>
-      "the schedule from being seeded here."
+      "the export only means something on the machine that owns it. It runs on air as the " <>
+      "launchd job com.botarmy.gtd_para_export (bot_army_infra salt/air/gtd_para_export.sls), " <>
+      "as the vault's owner and against the live tree. Here, either point PARA_SYNC_ROOT at a " <>
+      "vault this host can write, or set JOB_SCHEDULER_ENABLE_GTD_PARA_EXPORT=false."
   end
 end
