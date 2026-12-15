@@ -92,7 +92,11 @@ Environment overrides:
 - `JOB_SCHEDULER_SYNAPSE_SCORECARD_SIGNALS_CRON` (default `30 13 * * *`).
 - `JOB_SCHEDULER_SYNAPSE_SCORECARD_SIGNALS_TIMEOUT` (default `3600`) — seconds for the combined `make` run.
 - `PARA_FS_WRITE_TOKEN` — if the `para.fs.write` responder requires auth, set the same token in `job_scheduler.env`.
-- `PORT` / `NATS_PORT` — broker port for scorecard publish + `para.fs.write` (default `4222`).
+- `NATS_PORT` — the broker every scheduled job talks to. One home for the decision:
+  `BotArmyJobScheduler.BrokerPort`. The fallback is `4222` (the fleet) **not** `4223`
+  (dev), because a scheduler on the dev broker schedules jobs nothing runs, and a
+  release that has to guess says so in the log at boot. A test run always answers
+  `4223`, whatever the shell exports.
 
 ## Built-in Human ops digest (PARA + Discord)
 
