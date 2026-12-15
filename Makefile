@@ -1,5 +1,14 @@
 SCRIPTS_DIRECTORY ?= $(abspath $(CURDIR)/../scripts)
 
+# Where this bot runs, and the only variable `publish-release` must not decide alone.
+# `pillar/mini.sls` enables `job`; `pillar/air.sls` disables it (two schedulers on one schedule
+# table take turns winning the race to start a run, so air's copy did real duplicate work).
+# Until 2026-12-15 the recipe passed a literal `TARGET=air`, which discarded whatever the caller
+# asked for: publishing 0.1.78 deployed to air, where nothing runs, and the job failed 60 s later
+# with "no beam running 0.1.78 on air". The default is the bot's home; the caller still wins.
+DEPLOY_TARGET ?= mini
+TARGET ?= $(DEPLOY_TARGET)
+
 .PHONY: test-handlers test-stores test-nats test-integration test-full setup help deps test dialyzer coverage check format clean release publish-release setup-hooks setup-db reset-db logs deploy push-and-publish
 
 help:
@@ -141,7 +150,7 @@ publish-release: release
 	echo "✓ Release published to GitHub"; \
 	echo "" 
 
-	@$(MAKE) publish-deploy-event TARGET=air
+	@$(MAKE) publish-deploy-event TARGET=$(TARGET)
 deploy: release
 	@echo "==============================================="
 	@echo "Deploying release locally via Salt"
