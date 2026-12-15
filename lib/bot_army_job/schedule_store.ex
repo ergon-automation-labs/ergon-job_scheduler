@@ -486,24 +486,69 @@ defmodule BotArmyJobScheduler.ScheduleStore do
     |> Kernel.!=("false")
   end
 
+  # The export writes into a person's Obsidian vault. On mini that vault is abby's, mode
+  # 755, and the scheduler runs as bot_army — so every hourly run died with
+  # `PermissionError: [Errno 13] Permission denied: .../personal_os/inbox/bot_army`
+  # (3,596 failures by 2026-12-15, all of them saying the same unactionable thing).
+  # The seed asks whether this host can write the path at all, and pauses an existing
+  # schedule that was seeded before anyone asked.
   defp ensure_gtd_para_export_schedule(state) do
-    if gtd_para_export_enabled?() do
-      has_schedule? =
+    cond do
+      not gtd_para_export_enabled?() ->
         state
-        |> Map.values()
-        |> Enum.any?(fn schedule ->
-          schedule["command"] == @gtd_para_export_command and
-            schedule["status"] in ["active", "paused"]
-        end)
 
-      if has_schedule? do
-        state
-      else
-        create_gtd_para_export_schedule(state)
-      end
-    else
-      state
+      not BotArmyJobScheduler.ParaExportTarget.writable?(BotArmyJobScheduler.ParaExportTarget.root()) ->
+        pause_gtd_para_export_schedules(state)
+
+      true ->
+        has_schedule? =
+          state
+          |> Map.values()
+          |> Enum.any?(fn schedule ->
+            schedule["command"] == @gtd_para_export_command and
+              schedule["status"] in ["active", "paused"]
+          end)
+
+        if has_schedule? do
+          state
+        else
+          create_gtd_para_export_schedule(state)
+        end
     end
+  end
+
+  # Paused, not deleted: the vault is one env var away from being writable, and a paused
+  # row says "this was meant to run here" to whoever reads the table next.
+  defp pause_gtd_para_export_schedules(state) do
+    root = BotArmyJobScheduler.ParaExportTarget.root()
+
+    {state, paused} =
+      Enum.reduce(state, {state, []}, fn {id, schedule}, {acc, paused_ids} ->
+        if schedule["command"] == @gtd_para_export_command and schedule["status"] == "active" do
+          case BotArmyJobScheduler.Repo.get(BotArmyJobScheduler.Schemas.Schedule, Ecto.UUID.cast!(id)) do
+            nil ->
+              {acc, paused_ids}
+
+            db_schedule ->
+              db_schedule
+              |> BotArmyJobScheduler.Schemas.Schedule.changeset(%{"status" => "paused"})
+              |> BotArmyJobScheduler.Repo.update()
+
+              {Map.put(acc, id, %{schedule | "status" => "paused"}), [id | paused_ids]}
+          end
+        else
+          {acc, paused_ids}
+        end
+      end)
+
+    if paused != [] do
+      Logger.warning(
+        "Paused #{length(paused)} GTD PARA export schedule(s): " <>
+          BotArmyJobScheduler.ParaExportTarget.refusal(root)
+      )
+    end
+
+    state
   end
 
   defp gtd_para_export_enabled? do
