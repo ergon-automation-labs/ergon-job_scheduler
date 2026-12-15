@@ -409,7 +409,7 @@ defmodule BotArmyJobScheduler.Scheduler do
   defp run_fitness_plan_generate_job(schedule) do
     schedule_id = schedule_value(schedule, "id", :id)
     elixir_bots_dir = System.get_env("ELIXIR_BOTS_DIR", "/Users/abby/code/elixir_bots")
-    port = System.get_env("PORT", System.get_env("NATS_PORT", "4222"))
+    port = BotArmyJobScheduler.BrokerPort.port()
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 30, 1) * 1000
 
     case make_cmd(
@@ -525,7 +525,7 @@ defmodule BotArmyJobScheduler.Scheduler do
     elixir_bots_dir = System.get_env("ELIXIR_BOTS_DIR", "/Users/abby/code/elixir_bots")
     para_root = System.get_env("PARA_SYNC_ROOT", "/Users/abby/Documents/personal_os")
     bot_drop = System.get_env("PARA_SYNC_BOT_DROP", "para-bot/inbox")
-    port = System.get_env("PORT", "4222")
+    port = BotArmyJobScheduler.BrokerPort.port()
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 600, 1) * 1000
 
     args = [
@@ -571,7 +571,7 @@ defmodule BotArmyJobScheduler.Scheduler do
 
     date = Date.utc_today() |> Date.to_iso8601()
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 300, 1) * 1000
-    port = System.get_env("PORT", "4222")
+    port = BotArmyJobScheduler.BrokerPort.port()
 
     args = [
       "bridge-para-daily-changed-smoke",
@@ -610,7 +610,7 @@ defmodule BotArmyJobScheduler.Scheduler do
   defp run_daily_learning_podcast_job(schedule) do
     schedule_id = schedule_value(schedule, "id", :id)
     elixir_bots_dir = System.get_env("ELIXIR_BOTS_DIR", "/Users/abby/code/elixir_bots")
-    port = System.get_env("PORT", "4222")
+    port = BotArmyJobScheduler.BrokerPort.port()
     tenant_id = System.get_env("TENANT_ID", "00000000-0000-0000-0000-000000000001")
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 900, 1) * 1000
     dry_run = truthy_env?("LEARNING_PODCAST_DRY_RUN")
@@ -668,7 +668,7 @@ defmodule BotArmyJobScheduler.Scheduler do
     schedule_id = schedule_value(schedule, "id", :id)
     elixir_bots_dir = System.get_env("ELIXIR_BOTS_DIR", "/Users/abby/code/elixir_bots")
     para_root = System.get_env("PARA_SYNC_ROOT", "/Users/abby/Documents/personal_os")
-    port = System.get_env("PORT", "4222")
+    port = BotArmyJobScheduler.BrokerPort.port()
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 900, 1) * 1000
 
     args = [
@@ -708,7 +708,7 @@ defmodule BotArmyJobScheduler.Scheduler do
   defp run_synapse_scorecard_signals_job(schedule) do
     schedule_id = schedule_value(schedule, "id", :id)
     elixir_bots_dir = System.get_env("ELIXIR_BOTS_DIR", "/Users/abby/code/elixir_bots")
-    port = System.get_env("PORT", System.get_env("NATS_PORT", "4222"))
+    port = BotArmyJobScheduler.BrokerPort.port()
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 3600, 1) * 1000
 
     args = [
@@ -747,7 +747,7 @@ defmodule BotArmyJobScheduler.Scheduler do
   defp run_human_ops_digest_job(schedule) do
     schedule_id = schedule_value(schedule, "id", :id)
     elixir_bots_dir = System.get_env("ELIXIR_BOTS_DIR", "/Users/abby/code/elixir_bots")
-    port = System.get_env("PORT", System.get_env("NATS_PORT", "4222"))
+    port = BotArmyJobScheduler.BrokerPort.port()
     timeout_ms = max(schedule_value(schedule, "timeout", :timeout) || 3600, 1) * 1000
 
     args = [
