@@ -73,5 +73,7 @@ defmodule BotArmyJobScheduler.ParaExportTargetTest do
     assert text =~ "not writable"
     assert text =~ "PARA_SYNC_ROOT"
     assert text =~ "JOB_SCHEDULER_ENABLE_GTD_PARA_EXPORT=false"
+    # A refusal that cannot name where the job does run is a support ticket nobody can close.
+    assert text =~ "com.botarmy.gtd_para_export"
   end
 end
