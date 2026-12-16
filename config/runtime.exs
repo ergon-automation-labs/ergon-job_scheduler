@@ -37,7 +37,9 @@ if config_env() == :test do
   # :prod branch defaults to 4222. Pinned here so the intent sits next to the default it
   # contradicts, instead of relying on the operator's shell not to export NATS_PORT.
   config :bot_army_library_runtime, :nats,
-    servers: [{"localhost", 4223}],
+    servers: [{"localhost", 4223}if config_env() != :test do
+  # Guarded so an inherited NATS_PORT (e.g. 4222 production) cannot leak into tests.
+    ],
     ping_interval: 30_000,
     max_reconnect_attempts: 10,
     reconnect_delay_ms: 1000
@@ -52,7 +54,8 @@ if config_env() == :prod do
 
   Application.put_env(:bot_army_library_runtime, :config_data, config_data)
 
-  nats_host = BotArmyLibraryRuntime.ConfigLoader.get("NATS_HOST", "localhost")
+  
+endnats_host = BotArmyLibraryRuntime.ConfigLoader.get("NATS_HOST", "localhost")
 
   # The port decision lives in BotArmyJobScheduler.BrokerPort, which also warns when it
   # has to guess — this bot's fallback is the FLEET broker, not the dev one, so a missing
