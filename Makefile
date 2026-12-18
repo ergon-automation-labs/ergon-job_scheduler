@@ -11,39 +11,9 @@ TARGET ?= $(DEPLOY_TARGET)
 
 .PHONY: test-handlers test-stores test-nats test-integration test-full setup help deps test dialyzer coverage check format clean release publish-release setup-hooks setup-db reset-db logs deploy push-and-publish
 
-help:
-	@echo "BotArmyJob - Job Scheduling Bot"
-	@echo ""
-	@echo "Setup commands:"
-	@echo "  make setup           - Set up project (deps.get + install git hooks + setup database)"
-	@echo "  make setup-hooks     - Install git hooks for pre-push validation"
-	@echo "  make setup-db        - Create and migrate test database (required for testing)"
-	@echo "  make reset-db        - Drop and recreate test database (useful for troubleshooting)"
-	@echo ""
-	@echo "Development commands:"
-	@echo "  make test            - Run all tests"
-	@echo "  make credo           - Run linter"
-	@echo "  make dialyzer        - Run static analysis"
-	@echo "  make coverage        - Run tests with coverage"
-	@echo "  make check           - Run all checks (test, credo, dialyzer)"
-	@echo "  make format          - Format Elixir code"
-	@echo "  make clean           - Clean build artifacts"
-	@echo ""
-	@echo "Operations (deployed server logs):"
-	@echo "  make logs            - Tail job_scheduler log with grc (brew install grc; make -C .. install-grc)"
-	@echo ""
-	@echo "Release commands:"
-	@echo "  make release         - Build OTP release locally"
-	@echo "  make publish-release - Build, package, and publish to GitHub"
-	@echo "  make deploy          - Deploy built release locally via Salt (for testing)"
-	@echo ""
-	@echo "Normal workflow:"
-	@echo "  git push             - Fast compile+test validation"
-	@echo "  make push-and-publish - Push then publish release asset"
-	@echo "                         Jenkins then deploys automatically"
-	@echo ""
 
-setup: init deps setup-hooks setup-db
+##@ Setup commands
+setup: init deps setup-hooks setup-db ## Set up project (deps.get + install git hooks + setup database)
 	@echo "✓ Setup complete!"
 	@echo ""
 	@echo "Next steps:"
@@ -52,13 +22,13 @@ setup: init deps setup-hooks setup-db
 	@echo "  3. Start developing!"
 	@echo ""
 
-setup-db:
+setup-db: ## Create and migrate test database (required for testing)
 	@echo "Setting up test database..."
 	@MIX_ENV=test $(MIX) ecto.create || true
 	@MIX_ENV=test $(MIX) ecto.migrate
 	@echo "✓ Test database created and migrations applied"
 
-reset-db:
+reset-db: ## Drop and recreate test database (useful for troubleshooting)
 	@echo "⚠️  Resetting test database (dropping and recreating)..."
 	@MIX_ENV=test $(MIX) ecto.drop || true
 	@MIX_ENV=test $(MIX) ecto.create
@@ -80,7 +50,8 @@ _compile-impl:
 deps:
 	$(MIX) deps.get
 
-test:
+##@ Development commands
+test: ## Run all tests
 	$(MIX) test
 
 test-handlers:
@@ -98,23 +69,24 @@ test-integration:
 test-full:
 	$(MIX) test --include integration --include nats_live --trace
 
-dialyzer: deps
+dialyzer: deps ## Run static analysis
 	$(MIX) dialyzer
 
-coverage:
+coverage: ## Run tests with coverage
 	$(MIX) coveralls
 
-check: test credo
+check: test credo ## Run all checks (test, credo, dialyzer)
 	@echo "All checks passed!"
 
-format:
+format: ## Format Elixir code
 	$(MIX) format
 
-clean:
+clean: ## Clean build artifacts
 	$(MIX) clean
 	rm -rf _build cover
 
-release: check
+##@ Release commands
+release: check ## Build OTP release locally
 	@echo "==============================================="
 	@echo "Building OTP release"
 	@echo "==============================================="
@@ -125,7 +97,7 @@ release: check
 	@echo "Location: _build/prod/rel/job_scheduler/"
 	@echo ""
 
-publish-release: release
+publish-release: release ## Build, package, and publish to GitHub
 	@set -e; \
 	VERSION=$$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mix.exs | head -n 1); \
 	if [ -z "$$VERSION" ]; then \
@@ -151,7 +123,7 @@ publish-release: release
 	echo "" 
 
 	@$(MAKE) publish-deploy-event TARGET=$(TARGET)
-deploy: release
+deploy: release ## Deploy built release locally via Salt (for testing)
 	@echo "==============================================="
 	@echo "Deploying release locally via Salt"
 	@echo "==============================================="
@@ -186,10 +158,12 @@ deploy: release
 	echo "2. Check logs: tail -50 /var/log/bot_army/job_scheduler.log"; \
 	echo ""
 
-push-and-publish:
+##@ Normal workflow
+push-and-publish: ## Push then publish release asset — Jenkins then deploys automatically
 	@git push && $(MAKE) publish-release
 
-logs:
+##@ Operations (deployed server logs)
+logs: ## Tail job_scheduler log with grc (brew install grc; make -C .. install-grc)
 	@$(SCRIPTS_DIRECTORY)/tail_bot_log.sh
 
 
@@ -201,3 +175,4 @@ $(warning bot_army_infra not found at $(BOT_ARMY_COMMON_MK) - shared targets una
 else
 include $(BOT_ARMY_COMMON_MK)
 endif
+HELP_TITLE := BotArmyJob - Job Scheduling Bot
